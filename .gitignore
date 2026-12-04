@@ -1,0 +1,44 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Testing & linters
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# PyInstaller build outputs (keep root Screenly.exe tracked for direct download)
+build/
+dist/
+*.exe
+!Screenly.exe
+*.app/
+*.dmg
+*.pkg
+
+# Local runtime state
+*.db
+*.db-wal
+*.db-shm
+*.log
+app.lock
+
+# IDEs & editors
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS generated files
+.DS_Store
+Thumbs.db
+desktop.ini
