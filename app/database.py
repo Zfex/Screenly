@@ -102,6 +102,36 @@ class ScreenshotDatabase:
 
         return self._row_to_item(row)
 
+    def extend_item(
+        self,
+        item_id: int,
+        delta_seconds: float,
+        ttl_label: str | None = None,
+        now: float | None = None,
+    ) -> ScheduledItem | None:
+        """Extend an existing scheduled item's deletion time by delta_seconds."""
+        current = time.time() if now is None else now
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM scheduled_deletions WHERE id = ?;",
+                (item_id,),
+            ).fetchone()
+            if row is None:
+                return None
+
+            base_delete_at = max(float(row["delete_at"]), current)
+            new_delete_at = base_delete_at + max(60.0, float(delta_seconds))
+            new_label = ttl_label if ttl_label is not None else str(row["ttl_label"])
+            conn.execute(
+                "UPDATE scheduled_deletions SET delete_at = ?, ttl_label = ? WHERE id = ?;",
+                (new_delete_at, new_label, item_id),
+            )
+            updated = conn.execute(
+                "SELECT * FROM scheduled_deletions WHERE id = ?;",
+                (item_id,),
+            ).fetchone()
+        return self._row_to_item(updated) if updated is not None else None
+
     def remove_by_id(self, item_id: int) -> bool:
         with self._lock, self._connect() as conn:
             cursor = conn.execute("DELETE FROM scheduled_deletions WHERE id = ?;", (item_id,))

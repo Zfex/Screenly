@@ -11,6 +11,8 @@ import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from app.i18n import VALID_LANGUAGES, format_ttl_label_i18n
+
 logger = logging.getLogger(__name__)
 
 APP_NAME = "Screenly"
@@ -177,27 +179,9 @@ VALID_CORNERS = ("bottom_right", "bottom_left", "top_right", "top_left")
 VALID_THEMES = ("system", "dark", "light")
 
 
-def format_ttl_label(seconds: int) -> str:
-    """Format a TTL duration in seconds into a concise Russian label."""
-    sec = max(60, int(seconds))
-    if sec % 86400 == 0:
-        days = sec // 86400
-        if days == 1:
-            return "24 часа"
-        if 2 <= days % 10 <= 4 and not (12 <= days % 100 <= 14):
-            return f"{days} дня"
-        if days % 10 == 1 and days % 100 != 11:
-            return f"{days} день"
-        return f"{days} дней"
-    if sec % 3600 == 0:
-        hours = sec // 3600
-        if hours % 10 == 1 and hours % 100 != 11:
-            return f"{hours} час"
-        if 2 <= hours % 10 <= 4 and not (12 <= hours % 100 <= 14):
-            return f"{hours} часа"
-        return f"{hours} часов"
-    mins = max(1, round(sec / 60))
-    return f"{mins} мин"
+def format_ttl_label(seconds: int, lang: str = "ru") -> str:
+    """Format a TTL duration in seconds into a concise localized label."""
+    return format_ttl_label_i18n(seconds, lang)
 
 
 @dataclass
@@ -226,6 +210,7 @@ class AppConfig:
     default_preset_index: int = 1
     popup_corner: str = "bottom_right"
     theme: str = "system"
+    language: str = "system"
     pause_on_hover: bool = True
     dnd_manual: bool = False
     dnd_fullscreen_auto: bool = True
@@ -272,6 +257,10 @@ class AppConfig:
                 if theme not in VALID_THEMES:
                     theme = "system"
 
+                language = str(raw.get("language", "system"))
+                if language not in VALID_LANGUAGES:
+                    language = "system"
+
                 return cls(
                     watch_dir=watch_dir,
                     auto_dismiss_seconds=min(60, max(3, int(raw.get("auto_dismiss_seconds", 10)))),
@@ -280,6 +269,7 @@ class AppConfig:
                     default_preset_index=default_idx,
                     popup_corner=corner,
                     theme=theme,
+                    language=language,
                     pause_on_hover=bool(raw.get("pause_on_hover", True)),
                     dnd_manual=bool(raw.get("dnd_manual", False)),
                     dnd_fullscreen_auto=bool(raw.get("dnd_fullscreen_auto", True)),

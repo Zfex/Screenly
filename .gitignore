@@ -16,11 +16,13 @@ htmlcov/
 .mypy_cache/
 .ruff_cache/
 
-# PyInstaller build outputs (keep root Screenly.exe tracked for direct download)
+# PyInstaller & Inno Setup build outputs (keep root Screenly.exe and installer tracked for direct download)
 build/
 dist/
 *.exe
 !Screenly.exe
+!Screenly-Setup-*.exe
+SHA256SUMS.txt
 *.app/
 *.dmg
 *.pkg

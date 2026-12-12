@@ -1,4 +1,4 @@
-"""System tray controller coordinating watcher, floating popup, scheduler, DND, settings, and hotkeys."""
+"""System tray controller coordinating watcher, floating popup, pins, scheduler, DND, settings, and hotkeys."""
 
 from __future__ import annotations
 
@@ -11,12 +11,14 @@ from PyQt6.QtCore import QObject, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QAction, QDesktopServices, QGuiApplication
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from app.config import AppConfig, get_app_data_dir
+from app.config import AppConfig, format_ttl_label, get_app_data_dir
 from app.database import ScreenshotDatabase
 from app.dnd import is_fullscreen_app_active
 from app.hotkeys import GlobalHotkeyManager
+from app.i18n import tr
 from app.scheduler import CleanupEngine
 from app.ui.icons import create_app_icon
+from app.ui.pin_window import PinnedScreenshotWindow
 from app.ui.popup_widget import ScreenshotPopupWidget
 from app.ui.queue_dialog import QueueDialog
 from app.ui.settings_dialog import SettingsDialog
@@ -54,6 +56,7 @@ class TrayApplication(QObject):
 
         self._pending_popups: deque[Path] = deque()
         self._popup_active = False
+        self._pinned_windows: list[PinnedScreenshotWindow] = []
 
         # Native global hotkeys (Windows Win32 RegisterHotKey; safe no-op elsewhere)
         self._hotkeys = GlobalHotkeyManager(qt_app)
@@ -63,7 +66,9 @@ class TrayApplication(QObject):
         # Floating screenshot popup
         self._popup = ScreenshotPopupWidget(config=self._config)
         self._popup.decision_made.connect(self._on_popup_decision)
+        self._popup.batch_decision_made.connect(self._on_popup_batch_decision)
         self._popup.rename_and_keep_requested.connect(self._on_rename_and_keep)
+        self._popup.pin_requested.connect(self._open_pinned_window)
         self._popup.popup_closed.connect(self._on_popup_closed)
 
         # Queue management window
@@ -74,7 +79,9 @@ class TrayApplication(QObject):
             app_icon=create_app_icon(),
         )
         self._queue_dialog.apply_theme(self._config.theme)
+        self._queue_dialog.apply_language(self._config.language)
         self._queue_dialog.queue_changed.connect(self._refresh_tray_state)
+        self._queue_dialog.pin_requested.connect(self._open_pinned_window)
 
         # Settings dialog
         self._settings_dialog = SettingsDialog(
@@ -111,6 +118,9 @@ class TrayApplication(QObject):
         self._register_global_queue_hotkey()
         self._refresh_tray_state()
 
+    def _lang(self) -> str:
+        return self._config.language
+
     def start(self) -> None:
         """Start filesystem watcher and background cleanup scheduler."""
         self._watcher.start()
@@ -120,18 +130,21 @@ class TrayApplication(QObject):
         logger.info("Screenly started. Watching: %s", self._config.watch_dir)
         self._tray.showMessage(
             "Screenly",
-            f"Отслеживание скриншотов запущено:\n{self._config.watch_dir}",
+            tr("tray_started_msg", self._lang(), watch_dir=self._config.watch_dir),
             QSystemTrayIcon.MessageIcon.Information,
             3000,
         )
 
     def shutdown(self) -> None:
-        """Gracefully stop background threads, unregister hotkeys, and exit."""
+        """Gracefully stop background threads, close pinned windows, unregister hotkeys, and exit."""
         logger.info("Shutting down Screenly...")
         self._unregister_popup_hotkeys()
         self._hotkeys.unregister_all()
         self._scheduler_timer.stop()
         self._watcher.stop()
+        for win in list(self._pinned_windows):
+            win.close()
+        self._pinned_windows.clear()
         self._popup.hide()
         self._queue_dialog.hide()
         self._settings_dialog.hide()
@@ -140,48 +153,61 @@ class TrayApplication(QObject):
 
     def _setup_tray_menu(self) -> None:
         menu = QMenu()
+        lang = self._lang()
 
-        self._action_queue = QAction("Очередь на удаление (0)", menu)
+        self._action_queue = QAction(tr("tray_queue", lang, count=0), menu)
         font = self._action_queue.font()
         font.setBold(True)
         self._action_queue.setFont(font)
         self._action_queue.triggered.connect(self._open_queue_dialog)
         menu.addAction(self._action_queue)
 
-        action_open_folder = QAction("Открыть папку со скриншотами", menu)
-        action_open_folder.triggered.connect(self._open_screenshots_folder)
-        menu.addAction(action_open_folder)
+        self._action_open_folder = QAction(tr("tray_open_folder", lang), menu)
+        self._action_open_folder.triggered.connect(self._open_screenshots_folder)
+        menu.addAction(self._action_open_folder)
 
         menu.addSeparator()
 
-        self._action_dnd = QAction("Не беспокоить (DND)", menu)
+        self._action_dnd = QAction(tr("tray_dnd", lang), menu)
         self._action_dnd.setCheckable(True)
         self._action_dnd.setChecked(self._config.dnd_manual)
         self._action_dnd.toggled.connect(self._toggle_manual_dnd)
         menu.addAction(self._action_dnd)
 
-        action_settings = QAction("Настройки...", menu)
-        action_settings.triggered.connect(self._open_settings_dialog)
-        menu.addAction(action_settings)
+        self._action_settings = QAction(tr("tray_settings", lang), menu)
+        self._action_settings.triggered.connect(self._open_settings_dialog)
+        menu.addAction(self._action_settings)
 
         menu.addSeparator()
 
-        action_exit = QAction("Выход", menu)
-        action_exit.triggered.connect(self.shutdown)
-        menu.addAction(action_exit)
+        self._action_exit = QAction(tr("tray_exit", lang), menu)
+        self._action_exit.triggered.connect(self.shutdown)
+        menu.addAction(self._action_exit)
 
         self._tray.setContextMenu(menu)
 
+    def _retranslate_tray_menu(self) -> None:
+        lang = self._lang()
+        self._action_open_folder.setText(tr("tray_open_folder", lang))
+        self._action_dnd.setText(tr("tray_dnd", lang))
+        self._action_settings.setText(tr("tray_settings", lang))
+        self._action_exit.setText(tr("tray_exit", lang))
+
     def _refresh_tray_state(self) -> None:
+        lang = self._lang()
         count = self._db.count()
-        self._action_queue.setText(f"Очередь на удаление ({count})")
+        self._action_queue.setText(tr("tray_queue", lang, count=count))
         self._tray.setIcon(create_app_icon(badge_count=count))
 
-        dnd_status = " • Не беспокоить (ВКЛ)" if self._config.dnd_manual else ""
+        dnd_status = tr("tray_dnd_on_suffix", lang) if self._config.dnd_manual else ""
         self._tray.setToolTip(
-            f"Screenly{dnd_status}\n"
-            f"Папка: {self._config.watch_dir}\n"
-            f"В очереди на удаление: {count}"
+            tr(
+                "tray_tooltip",
+                lang,
+                dnd=dnd_status,
+                watch_dir=self._config.watch_dir,
+                count=count,
+            )
         )
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
@@ -207,6 +233,25 @@ class TrayApplication(QObject):
         folder.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
+    def _open_pinned_window(self, raw_path: str) -> None:
+        path = Path(raw_path)
+        if not path.exists():
+            return
+        win = PinnedScreenshotWindow(path, language=self._lang())
+        if not win.is_valid:
+            win.close()
+            return
+        win.closed.connect(self._on_pinned_closed)
+        self._pinned_windows.append(win)
+        win.show()
+        win.raise_()
+
+    def _on_pinned_closed(self, win: object) -> None:
+        try:
+            self._pinned_windows.remove(win)  # type: ignore[arg-type]
+        except ValueError:
+            pass
+
     def _toggle_manual_dnd(self, checked: bool) -> None:
         self._config.dnd_manual = checked
         self._config.save(self._data_dir)
@@ -222,16 +267,26 @@ class TrayApplication(QObject):
 
         self._popup.apply_config(new_config)
         self._queue_dialog.apply_theme(new_config.theme)
+        self._queue_dialog.apply_language(new_config.language)
         self._settings_dialog.apply_theme(new_config.theme)
+        self._settings_dialog.apply_language(new_config.language)
+        for win in self._pinned_windows:
+            win.set_language(new_config.language)
         self._action_dnd.setChecked(new_config.dnd_manual)
 
+        self._retranslate_tray_menu()
         self._register_global_queue_hotkey()
         self._refresh_tray_state()
         if self._queue_dialog.isVisible():
             self._queue_dialog.refresh_list()
 
-        logger.info("Settings updated: corner=%s, theme=%s, watch_dir=%s",
-                    new_config.popup_corner, new_config.theme, new_config.watch_dir)
+        logger.info(
+            "Settings updated: corner=%s, theme=%s, lang=%s, watch_dir=%s",
+            new_config.popup_corner,
+            new_config.theme,
+            new_config.language,
+            new_config.watch_dir,
+        )
 
     def _on_system_theme_changed(self, *_args) -> None:
         if self._config.theme == "system":
@@ -260,6 +315,7 @@ class TrayApplication(QObject):
             ("Alt+3", self._popup.trigger_forever),
             ("Alt+Delete", self._popup.trigger_delete),
             ("Alt+C", self._popup.trigger_ocr),
+            ("Alt+P", self._popup.trigger_pin),
         ]
         for shortcut, cb in bindings:
             hk_id = self._hotkeys.register(shortcut, cb)
@@ -288,15 +344,16 @@ class TrayApplication(QObject):
         # DND mode: silently schedule with the default TTL without disturbing the user
         if self._is_dnd_active():
             preset = self._config.default_preset
+            label = format_ttl_label(preset.seconds, self._lang())
             self._db.schedule_file(
                 path,
                 ttl_seconds=preset.seconds,
-                ttl_label=f"{preset.label} (DND)",
+                ttl_label=tr("dnd_suffix", self._lang(), label=label),
             )
             self._refresh_tray_state()
             if self._queue_dialog.isVisible():
                 self._queue_dialog.refresh_list()
-            logger.info("DND active — silently scheduled '%s' for %s.", path.name, preset.label)
+            logger.info("DND active — silently scheduled '%s' for %s.", path.name, label)
             return
 
         self._pending_popups.append(path)
@@ -315,22 +372,29 @@ class TrayApplication(QObject):
                 return
         self._popup_active = False
 
-    def _on_popup_decision(self, raw_path: str, action: str) -> None:
-        path = Path(raw_path)
-        self._unregister_popup_hotkeys()
-
+    def _apply_decision_to_path(self, path: Path, action: str) -> None:
+        lang = self._lang()
         if action == "preset_0":
             preset = self._config.ttl_presets[0]
-            self._db.schedule_file(path, ttl_seconds=preset.seconds, ttl_label=preset.label)
-        elif action == "preset_1":
-            preset = self._config.ttl_presets[1]
-            self._db.schedule_file(path, ttl_seconds=preset.seconds, ttl_label=preset.label)
-        elif action == "auto_default":
-            preset = self._config.default_preset
             self._db.schedule_file(
                 path,
                 ttl_seconds=preset.seconds,
-                ttl_label=f"{preset.label} (авто)",
+                ttl_label=format_ttl_label(preset.seconds, lang),
+            )
+        elif action == "preset_1":
+            preset = self._config.ttl_presets[1]
+            self._db.schedule_file(
+                path,
+                ttl_seconds=preset.seconds,
+                ttl_label=format_ttl_label(preset.seconds, lang),
+            )
+        elif action == "auto_default":
+            preset = self._config.default_preset
+            label = format_ttl_label(preset.seconds, lang)
+            self._db.schedule_file(
+                path,
+                ttl_seconds=preset.seconds,
+                ttl_label=tr("auto_suffix", lang, label=label),
             )
         elif action == "forever":
             self._db.remove_by_path(path)
@@ -338,12 +402,32 @@ class TrayApplication(QObject):
             ok, err = self._cleanup.trash_now(path)
             if not ok and err:
                 self._tray.showMessage(
-                    "Не удалось удалить скриншот",
+                    tr("tray_delete_err_title", lang),
                     f"{path.name}: {err}",
                     QSystemTrayIcon.MessageIcon.Warning,
                     4000,
                 )
 
+    def _on_popup_decision(self, raw_path: str, action: str) -> None:
+        self._unregister_popup_hotkeys()
+        self._apply_decision_to_path(Path(raw_path), action)
+        self._refresh_tray_state()
+        if self._queue_dialog.isVisible():
+            self._queue_dialog.refresh_list()
+
+    def _on_popup_batch_decision(self, raw_path: str, action: str) -> None:
+        """Apply the chosen action to the current screenshot AND all pending popups."""
+        self._unregister_popup_hotkeys()
+        targets: list[Path] = [Path(raw_path)]
+        while self._pending_popups:
+            queued = self._pending_popups.popleft()
+            if queued.exists():
+                targets.append(queued)
+
+        for path in targets:
+            self._apply_decision_to_path(path, action)
+
+        logger.info("Applied batch action '%s' to %d screenshots.", action, len(targets))
         self._refresh_tray_state()
         if self._queue_dialog.isVisible():
             self._queue_dialog.refresh_list()
@@ -363,7 +447,7 @@ class TrayApplication(QObject):
             except OSError as exc:
                 logger.warning("Failed to rename '%s' to '%s': %s", old_path, target, exc)
                 self._tray.showMessage(
-                    "Не удалось переименовать файл",
+                    tr("tray_rename_err_title", self._lang()),
                     f"{old_path.name}: {exc}",
                     QSystemTrayIcon.MessageIcon.Warning,
                     4000,

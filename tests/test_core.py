@@ -38,6 +38,7 @@ def test_config_roundtrip_with_new_settings(tmp_path: Path) -> None:
         default_preset_index=0,
         popup_corner="top_left",
         theme="light",
+        language="en",
         pause_on_hover=False,
         dnd_manual=True,
         dnd_fullscreen_auto=False,
@@ -55,6 +56,7 @@ def test_config_roundtrip_with_new_settings(tmp_path: Path) -> None:
     assert loaded.default_ttl_seconds == 300
     assert loaded.popup_corner == "top_left"
     assert loaded.theme == "light"
+    assert loaded.language == "en"
     assert loaded.pause_on_hover is False
     assert loaded.dnd_manual is True
     assert loaded.dnd_fullscreen_auto is False
@@ -222,3 +224,39 @@ def test_candidate_filter_and_file_stability(tmp_path: Path) -> None:
     empty = tmp_path / "empty.png"
     empty.write_bytes(b"")
     assert wait_until_file_ready(empty, timeout=0.2, poll_interval=0.05, stable_checks=2) is False
+
+
+def test_i18n_and_ttl_english() -> None:
+    from app.i18n import format_remaining_time_i18n, tr
+
+    assert format_ttl_label(300, "en") == "5 min"
+    assert format_ttl_label(3600, "en") == "1 hour"
+    assert format_ttl_label(7200, "en") == "2 hours"
+    assert format_ttl_label(86400, "en") == "24 hours"
+    assert format_ttl_label(3 * 86400, "en") == "3 days"
+
+    assert format_remaining_time_i18n(3660, "en") == "1h 01m"
+    assert format_remaining_time_i18n(90, "en") == "1m 30s"
+    assert tr("popup_forever", "ru") == "Навсегда"
+    assert tr("popup_forever", "en") == "Forever"
+
+
+def test_database_extend_item(tmp_path: Path) -> None:
+    db = ScreenshotDatabase(tmp_path / "extend.db")
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(b"img")
+
+    base_ts = 1_700_000_000.0
+    item = db.schedule_file(shot, ttl_seconds=900, ttl_label="15 мин", now=base_ts)
+
+    extended = db.extend_item(item.id, delta_seconds=3600, ttl_label="15 мин +1 ч", now=base_ts + 100)
+    assert extended is not None
+    assert extended.delete_at == pytest.approx(base_ts + 900 + 3600)
+    assert extended.ttl_label == "15 мин +1 ч"
+
+    # Extending an already-expired item counts forward from `now`
+    future_now = base_ts + 20_000
+    re_extended = db.extend_item(item.id, delta_seconds=86400, now=future_now)
+    assert re_extended is not None
+    assert re_extended.delete_at == pytest.approx(future_now + 86400)
+    assert db.extend_item(999999, delta_seconds=3600) is None

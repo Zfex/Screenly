@@ -11,6 +11,7 @@ from PyQt6.QtCore import QLockFile, QTimer
 from PyQt6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from app.config import APP_NAME, get_app_data_dir
+from app.i18n import tr
 from app.ui.icons import create_app_icon
 from app.ui.tray_app import TrayApplication
 
@@ -50,7 +51,7 @@ def main() -> int:
         QMessageBox.information(
             None,
             "Screenly",
-            "Приложение Screenly уже запущено и работает в системном трее.",
+            tr("app_running_msg", "system"),
         )
         return 0
 
@@ -58,8 +59,8 @@ def main() -> int:
         logger.error("System tray is not available on this desktop environment.")
         QMessageBox.critical(
             None,
-            "Ошибка запуска",
-            "Системный трей недоступен в текущей среде рабочего стола.",
+            tr("tray_unavailable_title", "system"),
+            tr("tray_unavailable_msg", "system"),
         )
         return 1
 
