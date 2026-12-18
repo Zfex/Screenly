@@ -1,4 +1,4 @@
-"""Entry point for Ephemeral Screenshot Widget."""
+"""Screenly entry point."""
 
 from __future__ import annotations
 

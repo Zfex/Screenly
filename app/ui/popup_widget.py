@@ -79,12 +79,13 @@ class _OcrWorker(QThread):
 
     finished_result = pyqtSignal(str, object)  # (path_str, OcrResult)
 
-    def __init__(self, image_path: Path, parent: QWidget | None = None) -> None:
+    def __init__(self, image_path: Path, language: str = "system", parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._path = image_path
+        self._language = language
 
     def run(self) -> None:
-        result = extract_text_from_image(self._path)
+        result = extract_text_from_image(self._path, language=self._language)
         self.finished_result.emit(str(self._path), result)
 
 
@@ -634,7 +635,7 @@ class ScreenshotPopupWidget(QWidget):
         self._set_paused_visual(True)
         self._subtitle_label.setText(tr("popup_status_ocr", self._lang()))
 
-        worker = _OcrWorker(self._current_path, self)
+        worker = _OcrWorker(self._current_path, self._lang(), self)
         worker.finished_result.connect(self._on_ocr_finished)
         worker.finished.connect(worker.deleteLater)
         self._ocr_worker = worker

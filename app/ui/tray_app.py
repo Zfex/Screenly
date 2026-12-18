@@ -5,10 +5,11 @@ from __future__ import annotations
 import logging
 import sys
 from collections import deque
+from dataclasses import replace
 from pathlib import Path
 
 from PyQt6.QtCore import QObject, QTimer, QUrl, pyqtSignal
-from PyQt6.QtGui import QAction, QDesktopServices, QGuiApplication
+from PyQt6.QtGui import QAction, QActionGroup, QDesktopServices, QGuiApplication
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from app.config import AppConfig, format_ttl_label, get_app_data_dir
@@ -174,6 +175,19 @@ class TrayApplication(QObject):
         self._action_dnd.toggled.connect(self._toggle_manual_dnd)
         menu.addAction(self._action_dnd)
 
+        self._lang_menu = menu.addMenu(tr("tray_language", lang))
+        self._lang_action_group = QActionGroup(self._lang_menu)
+        self._lang_action_group.setExclusive(True)
+        self._lang_actions: dict[str, QAction] = {}
+        for mode, key in (("system", "lang_system"), ("ru", "lang_ru"), ("en", "lang_en")):
+            act = QAction(tr(key, lang), self._lang_menu)
+            act.setCheckable(True)
+            act.setChecked(self._config.language == mode)
+            act.triggered.connect(lambda _=False, m=mode: self._select_language_from_tray(m))
+            self._lang_action_group.addAction(act)
+            self._lang_menu.addAction(act)
+            self._lang_actions[mode] = act
+
         self._action_settings = QAction(tr("tray_settings", lang), menu)
         self._action_settings.triggered.connect(self._open_settings_dialog)
         menu.addAction(self._action_settings)
@@ -190,8 +204,19 @@ class TrayApplication(QObject):
         lang = self._lang()
         self._action_open_folder.setText(tr("tray_open_folder", lang))
         self._action_dnd.setText(tr("tray_dnd", lang))
+        self._lang_menu.setTitle(tr("tray_language", lang))
+        self._lang_actions["system"].setText(tr("lang_system", lang))
+        self._lang_actions["ru"].setText(tr("lang_ru", lang))
+        self._lang_actions["en"].setText(tr("lang_en", lang))
+        if self._config.language in self._lang_actions:
+            self._lang_actions[self._config.language].setChecked(True)
         self._action_settings.setText(tr("tray_settings", lang))
         self._action_exit.setText(tr("tray_exit", lang))
+
+    def _select_language_from_tray(self, mode: str) -> None:
+        if mode == self._config.language:
+            return
+        self._apply_new_config(replace(self._config, language=mode))
 
     def _refresh_tray_state(self) -> None:
         lang = self._lang()

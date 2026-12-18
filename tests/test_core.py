@@ -166,10 +166,15 @@ def test_dnd_detection_returns_bool() -> None:
 
 
 def test_ocr_missing_file(tmp_path: Path) -> None:
-    res = extract_text_from_image(tmp_path / "does_not_exist.png")
-    assert res.ok is False
-    assert res.text == ""
-    assert res.error
+    res_ru = extract_text_from_image(tmp_path / "does_not_exist.png", language="ru")
+    assert res_ru.ok is False
+    assert res_ru.text == ""
+    assert res_ru.error == "Файл скриншота не найден."
+
+    res_en = extract_text_from_image(tmp_path / "does_not_exist.png", language="en")
+    assert res_en.ok is False
+    assert res_en.text == ""
+    assert res_en.error == "Screenshot file not found."
 
 
 def test_windows_offline_ocr(tmp_path: Path) -> None:

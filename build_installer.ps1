@@ -1,19 +1,17 @@
-﻿# One-click installer build script for Screenly (PyInstaller + Inno Setup 6)
+﻿# Build Screenly.exe and the Inno Setup 6 installer
 param(
     [switch]$SkipExeBuild
 )
 
 $ErrorActionPreference = "Stop"
 
-# Read version from app/__init__.py
 $initFile = Join-Path $PSScriptRoot "app\__init__.py"
 $versionMatch = Select-String -Path $initFile -Pattern '__version__\s*=\s*"([^"]+)"'
 if (-not $versionMatch) {
-    throw "Не удалось прочитать __version__ из $initFile"
+    throw "Could not read __version__ from $initFile"
 }
 $appVersion = $versionMatch.Matches[0].Groups[1].Value
 
-# Locate Python interpreter
 $pythonExe = (Get-Command python -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
 if (-not $pythonExe -or $pythonExe -like "*WindowsApps*") {
     $candidates = @(
@@ -28,35 +26,34 @@ $sourceExe = Join-Path $PSScriptRoot "Screenly.exe"
 
 if (-not $SkipExeBuild) {
     if (-not $pythonExe) {
-        throw "Python не найден в PATH. Укажите -SkipExeBuild, если Screenly.exe уже собран."
+        throw "Python not found in PATH. Pass -SkipExeBuild if Screenly.exe is already built."
     }
-    Write-Host "==> 1/3 Генерация иконки assets\app_icon.ico..." -ForegroundColor Cyan
+    Write-Host "[1/3] Generating assets\app_icon.ico..." -ForegroundColor Cyan
     & $pythonExe (Join-Path $PSScriptRoot "scripts\generate_icon.py")
-    if ($LASTEXITCODE -ne 0) { throw "Ошибка генерации иконки." }
+    if ($LASTEXITCODE -ne 0) { throw "Icon generation failed." }
 
-    Write-Host "==> 2/3 Сборка Screenly.exe..." -ForegroundColor Cyan
+    Write-Host "[2/3] Building Screenly.exe..." -ForegroundColor Cyan
     & $pythonExe -m PyInstaller --noconfirm --clean (Join-Path $PSScriptRoot "Screenly.spec")
-    if ($LASTEXITCODE -ne 0) { throw "Ошибка сборки PyInstaller." }
+    if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed." }
 
     $distExe = Join-Path $PSScriptRoot "dist\Screenly.exe"
     if (-not (Test-Path $distExe)) {
-        throw "Сборка завершилась без создания $distExe"
+        throw "Build finished without creating $distExe"
     }
 
     try {
         Copy-Item -Force $distExe $sourceExe -ErrorAction Stop
         Remove-Item -Force $distExe
     } catch {
-        Write-Warning "Не удалось обновить $sourceExe (вероятно, Screenly.exe сейчас запущен в трее). Установщик будет собран напрямую из свежей сборки $distExe."
+        Write-Warning "Could not replace $sourceExe (Screenly.exe may be running). Packaging $distExe instead."
         $sourceExe = $distExe
     }
 }
 
 if (-not (Test-Path $sourceExe)) {
-    throw "Файл $sourceExe не найден. Запустите без -SkipExeBuild."
+    throw "$sourceExe not found. Run without -SkipExeBuild first."
 }
 
-# Locate Inno Setup 6 compiler (ISCC.exe)
 $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
 if (-not $iscc) {
     $isccCandidates = @(
@@ -67,20 +64,20 @@ if (-not $iscc) {
     $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 }
 if (-not $iscc) {
-    throw "Inno Setup 6 (ISCC.exe) не найден. Установите Inno Setup 6 с https://jrsoftware.org/isinfo.php"
+    throw "Inno Setup 6 (ISCC.exe) not found. Install it from https://jrsoftware.org/isinfo.php"
 }
 
-Write-Host "==> 3/3 Компиляция установщика Screenly-Setup-$appVersion.exe (Inno Setup)..." -ForegroundColor Cyan
+Write-Host "[3/3] Compiling Screenly-Setup-$appVersion.exe..." -ForegroundColor Cyan
 $issPath = Join-Path $PSScriptRoot "installer\Screenly.iss"
 & $iscc "/DAppVersion=$appVersion" "/DSourceExe=$sourceExe" $issPath
 if ($LASTEXITCODE -ne 0) {
-    throw "Ошибка компиляции Inno Setup (код $LASTEXITCODE)."
+    throw "Inno Setup compile failed (exit code $LASTEXITCODE)."
 }
 
 $setupExe = Join-Path $PSScriptRoot "Screenly-Setup-$appVersion.exe"
 if (Test-Path $setupExe) {
     $sizeMB = [math]::Round((Get-Item $setupExe).Length / 1MB, 2)
-    Write-Host "Готово! Установщик собран: $setupExe ($sizeMB МБ)" -ForegroundColor Green
+    Write-Host "Done: $setupExe ($sizeMB MB)" -ForegroundColor Green
 } else {
-    throw "Ожидаемый файл установщика не найден: $setupExe"
+    throw "Expected installer output not found: $setupExe"
 }

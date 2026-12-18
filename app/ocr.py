@@ -12,6 +12,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.i18n import tr
+
 logger = logging.getLogger(__name__)
 
 
@@ -28,7 +30,7 @@ class OcrResult:
 _WINDOWS_PS_OCR_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$ImagePath = $env:EPHEMERAL_OCR_IMAGE
+$ImagePath = $env:SCREENLY_OCR_IMAGE
 
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
@@ -80,8 +82,7 @@ try {
 """
 
 
-def _extract_windows_winrt_python(image_path: Path) -> OcrResult | None:
-    """Fast path if optional `winrt-Windows.Media.Ocr` packages are installed."""
+def _extract_windows_winrt_python(image_path: Path, language: str = "system") -> OcrResult | None:
     try:
         from winrt.windows.graphics.imaging import BitmapDecoder  # type: ignore[import-not-found]
         from winrt.windows.media.ocr import OcrEngine  # type: ignore[import-not-found]
@@ -101,7 +102,7 @@ def _extract_windows_winrt_python(image_path: Path) -> OcrResult | None:
                 if langs:
                     engine = OcrEngine.try_create_from_language(langs[0])
             if engine is None:
-                raise RuntimeError("В Windows не установлены языковые пакеты OCR.")
+                raise RuntimeError(tr("ocr_err_no_packs", language))
             result = await engine.recognize_async(bitmap)
             return "\n".join(line.text for line in result.lines)
         finally:
@@ -120,7 +121,7 @@ def _extract_windows_powershell(image_path: Path) -> OcrResult:
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     encoded = base64.b64encode(_WINDOWS_PS_OCR_SCRIPT.encode("utf-16-le")).decode("ascii")
     env = os.environ.copy()
-    env["EPHEMERAL_OCR_IMAGE"] = str(image_path.resolve())
+    env["SCREENLY_OCR_IMAGE"] = str(image_path.resolve())
     try:
         proc = subprocess.run(
             [
@@ -149,8 +150,7 @@ def _extract_windows_powershell(image_path: Path) -> OcrResult:
         return OcrResult(ok=False, text="", error=str(exc))
 
 
-def _extract_macos_vision(image_path: Path) -> OcrResult | None:
-    """Offline OCR on macOS using Apple Vision framework (if pyobjc-framework-Vision is installed)."""
+def _extract_macos_vision(image_path: Path, language: str = "system") -> OcrResult | None:
     try:
         import Quartz  # type: ignore[import-not-found]
         import Vision  # type: ignore[import-not-found]
@@ -162,7 +162,7 @@ def _extract_macos_vision(image_path: Path) -> OcrResult | None:
         url = NSURL.fileURLWithPath_(str(image_path.resolve()))
         src = Quartz.CGImageSourceCreateWithURL(url, None)
         if src is None:
-            return OcrResult(ok=False, text="", error="Не удалось открыть изображение.")
+            return OcrResult(ok=False, text="", error=tr("ocr_err_open_image", language))
         cg_image = Quartz.CGImageSourceCreateImageAtIndex(src, 0, None)
 
         request = Vision.VNRecognizeTextRequest.alloc().init()
@@ -184,14 +184,13 @@ def _extract_macos_vision(image_path: Path) -> OcrResult | None:
         return OcrResult(ok=False, text="", error=str(exc))
 
 
-def _extract_tesseract(image_path: Path) -> OcrResult:
-    """Fallback offline OCR via system tesseract binary if installed."""
+def _extract_tesseract(image_path: Path, language: str = "system") -> OcrResult:
     tesseract_bin = shutil.which("tesseract")
     if not tesseract_bin:
         return OcrResult(
             ok=False,
             text="",
-            error="OCR недоступен: установите Tesseract или pyobjc-framework-Vision (macOS).",
+            error=tr("ocr_err_unavailable", language),
         )
     try:
         proc = subprocess.run(
@@ -215,27 +214,26 @@ def _extract_tesseract(image_path: Path) -> OcrResult:
                 check=False,
             )
         if proc.returncode != 0:
-            return OcrResult(ok=False, text="", error=proc.stderr.strip() or "Ошибка Tesseract OCR")
+            return OcrResult(ok=False, text="", error=proc.stderr.strip() or tr("ocr_err_tesseract", language))
         return OcrResult(ok=True, text=proc.stdout.strip())
     except Exception as exc:
         return OcrResult(ok=False, text="", error=str(exc))
 
 
-def extract_text_from_image(image_path: str | Path) -> OcrResult:
-    """Extract text from a screenshot image completely offline."""
+def extract_text_from_image(image_path: str | Path, language: str = "system") -> OcrResult:
     path = Path(image_path)
     if not path.exists():
-        return OcrResult(ok=False, text="", error="Файл скриншота не найден.")
+        return OcrResult(ok=False, text="", error=tr("ocr_err_missing_file", language))
 
     if sys.platform == "win32":
-        fast = _extract_windows_winrt_python(path)
+        fast = _extract_windows_winrt_python(path, language)
         if fast is not None:
             return fast
         return _extract_windows_powershell(path)
 
     if sys.platform == "darwin":
-        vision_res = _extract_macos_vision(path)
+        vision_res = _extract_macos_vision(path, language)
         if vision_res is not None:
             return vision_res
 
-    return _extract_tesseract(path)
+    return _extract_tesseract(path, language)
